@@ -10,6 +10,11 @@
 //   OPTIONS /pick         a permission check browsers do before the POST
 //   GET /piece-image      draws a placeholder picture for a set piece
 //   GET /backdrop-image   draws a placeholder picture for a backdrop
+//   POST /backstage/upload-url  gives the backstage Image Picker a one-time
+//                         address to upload a picture to
+//   POST /backstage/add   the backstage form (sent by Framer) says "add this
+//                         uploaded picture to the library"; Claude decides
+//                         whether it's a set piece or a backdrop
 //
 // The full addresses start with https://YOUR-DEPLOYMENT.convex.site
 //
@@ -172,6 +177,62 @@ http.route({
       : null;
     if (!backdrop) return new Response("Not found", { status: 404, headers: CORS });
     return svgResponse(placeholderSvg(backdrop.name, 1600, 900, 64));
+  }),
+});
+
+// ---------------------------------------------------------------------------
+// BACKSTAGE
+// NOT YET PROTECTED: anyone who finds these two addresses can add things to
+// the library. Add a password check here before the site is published.
+// ---------------------------------------------------------------------------
+
+// DOOR: POST /backstage/upload-url
+// The Image Picker on the backstage page asks here and gets back
+// { "uploadUrl": "..." }: a one-time address in Convex's file
+// storage where it can send the picture directly. Convex answers that
+// upload with the stored file's id, which the picker puts in the form.
+http.route({
+  path: "/backstage/upload-url",
+  method: "POST",
+  handler: httpAction(async (ctx) => {
+    const uploadUrl = await ctx.storage.generateUploadUrl();
+    return Response.json({ uploadUrl }, { headers: CORS });
+  }),
+});
+
+// The browser's "am I allowed?" knock before the POST above (see /pick).
+http.route({
+  path: "/backstage/upload-url",
+  method: "OPTIONS",
+  handler: httpAction(async () => new Response(null, { headers: CORS })),
+});
+
+// DOOR: POST /backstage/add
+// Framer sends the backstage form here when it's submitted (this address is
+// set as the form's webhook in Framer). The form's fields arrive by their
+// names; the one we need is "Image", the stored file's id from the Image
+// Picker.
+http.route({
+  path: "/backstage/add",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    // Framer may send the fields as JSON or as a classic web form; read both.
+    const type = request.headers.get("content-type") ?? "";
+    const fields: Record<string, unknown> = type.includes("json")
+      ? await request.json()
+      : Object.fromEntries(await request.formData());
+    console.log("[backstage] form fields:", Object.keys(fields).join(", "));
+
+    if (typeof fields.Image !== "string" || !fields.Image) {
+      return Response.json({ error: "No image uploaded." }, { status: 400 });
+    }
+
+    // Pixelating and asking Claude takes a few seconds, so don't make Framer
+    // wait: schedule the work to start right away (0 ms) and answer "OK".
+    await ctx.scheduler.runAfter(0, internal.backstage.processUpload, {
+      storageId: fields.Image as Id<"_storage">,
+    });
+    return Response.json({ ok: true });
   }),
 });
 

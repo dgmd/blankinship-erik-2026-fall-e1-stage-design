@@ -36,6 +36,10 @@ export default defineSchema({
     // until a piece has a picture, /piece-image (in http.ts) draws a
     // labeled placeholder card instead.
     imageStorageId: v.optional(v.id("_storage")),
+    // The picture exactly as it was uploaded, before pixelating. Kept for
+    // reference only; the stage never shows it. Optional: the starter
+    // pieces have none.
+    originalStorageId: v.optional(v.id("_storage")),
   }),
 
   // BACKDROPS: big painted scenes shown behind the set, like "Stormy Sea".
@@ -47,6 +51,7 @@ export default defineSchema({
     // Same idea as above: until there's an uploaded picture,
     // /backdrop-image draws a labeled placeholder.
     imageStorageId: v.optional(v.id("_storage")),
+    originalStorageId: v.optional(v.id("_storage")), // as uploaded (see setPieces)
   }),
 
   // PLAYS: the history. One row is added every time a visitor clicks Raise:

@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as backstage from "../backstage.js";
 import type * as http from "../http.js";
 import type * as pick from "../pick.js";
 import type * as pieces from "../pieces.js";
@@ -19,6 +20,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  backstage: typeof backstage;
   http: typeof http;
   pick: typeof pick;
   pieces: typeof pieces;

@@ -127,3 +127,26 @@ export const seedBackdrops = internalMutation({
     return `seeded ${BACKDROP_SEED.length} backdrops`;
   },
 });
+
+// Adds one new item to the library, after backstage.ts has pixelated the
+// picture and Claude has described it. `kind` says which table it goes in.
+export const add = internalMutation({
+  args: {
+    kind: v.union(v.literal("piece"), v.literal("backdrop")),
+    name: v.string(),
+    description: v.string(),
+    tags: v.array(v.string()),
+    imageStorageId: v.id("_storage"),
+    originalStorageId: v.id("_storage"),
+  },
+  handler: async (ctx, { kind, ...item }) => {
+    await ctx.db.insert(kind === "piece" ? "setPieces" : "backdrops", item);
+  },
+});
+
+// Gives the web address of a stored picture, for checking uploads by hand:
+//   npx convex run pieces:fileUrl '{"id":"kg2..."}'
+export const fileUrl = internalQuery({
+  args: { id: v.id("_storage") },
+  handler: async (ctx, { id }) => ctx.storage.getUrl(id),
+});
