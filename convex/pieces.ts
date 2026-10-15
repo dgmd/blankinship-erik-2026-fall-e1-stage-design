@@ -1,10 +1,30 @@
+// ============================================================================
+// pieces.ts: reading and filling the set-piece and backdrop libraries.
+//
+// Convex has two main kinds of database functions:
+// - a QUERY only READS from the database (it never changes anything);
+// - a MUTATION WRITES to it: adds, changes or deletes rows.
+// "internal" means only other backend code can call it. The public (and
+// the Framer site) cannot call these directly, which keeps the data safe.
+//
+// Every function below has:
+// - args: the inputs it expects ({} means none),
+// - handler: the steps it runs. `ctx` ("context") is the toolbox Convex
+//   hands it; ctx.db is the database.
+// ============================================================================
+
 import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
+
+// Reads every set piece, for the picker in pick.ts to show Claude.
 
 export const listForPicker = internalQuery({
   args: {},
   handler: async (ctx) => {
+    // Fetch all rows of the setPieces table into a list.
     const pieces = await ctx.db.query("setPieces").collect();
+    // .map makes a new list by reshaping each item. Here we keep only the
+    // fields the picker needs, and rename _id to id.
     return pieces.map((p) => ({
       id: p._id,
       name: p.name,
@@ -15,11 +35,13 @@ export const listForPicker = internalQuery({
   },
 });
 
+// Reads one set piece by its id (used to draw its placeholder picture).
 export const get = internalQuery({
   args: { id: v.id("setPieces") },
   handler: async (ctx, { id }) => ctx.db.get(id),
 });
 
+// Reads every backdrop. Works exactly like listForPicker above.
 export const listBackdrops = internalQuery({
   args: {},
   handler: async (ctx) => {
@@ -34,10 +56,19 @@ export const listBackdrops = internalQuery({
   },
 });
 
+// Reads one backdrop by its id.
 export const getBackdrop = internalQuery({
   args: { id: v.id("backdrops") },
   handler: async (ctx, { id }) => ctx.db.get(id),
 });
+
+// ---------------------------------------------------------------------------
+// STARTER DATA ("seed" data)
+// Made-up placeholder pieces and backdrops, so the stage works before
+// backstage exists. Each line is one item with a name, a description and
+// tags. The part after the colon, { name: string; ... }[], describes the
+// shape: a list ([]) of items that each have those three fields.
+// ---------------------------------------------------------------------------
 
 const SEED: { name: string; description: string; tags: string[] }[] = [
   { name: "Ship's Wheel", description: "A weathered wooden helm with brass spokes.", tags: ["sea", "ship", "voyage", "pirate"] },
@@ -58,13 +89,17 @@ const SEED: { name: string; description: string; tags: string[] }[] = [
   { name: "Rocket", description: "A silver retro rocket on its fins.", tags: ["space", "future", "launch", "adventure"] },
 ];
 
-// Placeholder library so the stage works end to end before backstage exists.
-// Run once: npx convex run pieces:seed
+// Adds the starter pieces to the database. It's run by hand, once, by typing
+// this in a terminal:  npx convex run pieces:seed
 export const seed = internalMutation({
   args: {},
   handler: async (ctx) => {
+    // If the table already has any row, stop, so running it twice doesn't
+    // create duplicates.
     const existing = await ctx.db.query("setPieces").first();
     if (existing) return "already seeded";
+    // "for ... of" repeats the step for each item in the list:
+    // insert (add) one row per piece.
     for (const piece of SEED) await ctx.db.insert("setPieces", piece);
     return `seeded ${SEED.length} pieces`;
   },
@@ -81,8 +116,8 @@ const BACKDROP_SEED: { name: string; description: string; tags: string[] }[] = [
   { name: "Tropical Beach", description: "Turquoise water, white sand and a bright sun.", tags: ["island", "beach", "tropical", "shipwreck"] },
 ];
 
-// Placeholder backdrops so the stage works end to end before backstage exists.
-// Run once: npx convex run pieces:seedBackdrops
+// Adds the starter backdrops, the same way seed adds pieces.
+// Run once:  npx convex run pieces:seedBackdrops
 export const seedBackdrops = internalMutation({
   args: {},
   handler: async (ctx) => {
