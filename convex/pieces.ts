@@ -20,6 +20,25 @@ export const get = internalQuery({
   handler: async (ctx, { id }) => ctx.db.get(id),
 });
 
+export const listBackdrops = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const backdrops = await ctx.db.query("backdrops").collect();
+    return backdrops.map((b) => ({
+      id: b._id,
+      name: b.name,
+      description: b.description,
+      tags: b.tags,
+      imageStorageId: b.imageStorageId,
+    }));
+  },
+});
+
+export const getBackdrop = internalQuery({
+  args: { id: v.id("backdrops") },
+  handler: async (ctx, { id }) => ctx.db.get(id),
+});
+
 const SEED: { name: string; description: string; tags: string[] }[] = [
   { name: "Ship's Wheel", description: "A weathered wooden helm with brass spokes.", tags: ["sea", "ship", "voyage", "pirate"] },
   { name: "Lighthouse", description: "A striped lighthouse on a rocky base.", tags: ["sea", "coast", "storm", "night"] },
@@ -48,5 +67,28 @@ export const seed = internalMutation({
     if (existing) return "already seeded";
     for (const piece of SEED) await ctx.db.insert("setPieces", piece);
     return `seeded ${SEED.length} pieces`;
+  },
+});
+
+const BACKDROP_SEED: { name: string; description: string; tags: string[] }[] = [
+  { name: "Stormy Sea", description: "Dark rolling waves under heavy clouds and lightning.", tags: ["sea", "storm", "night", "ship"] },
+  { name: "Palace Hall", description: "Marble columns, red drapes and chandeliers.", tags: ["royal", "castle", "ball", "court"] },
+  { name: "City at Night", description: "Rooftops and lit windows under a dark sky.", tags: ["city", "night", "street", "mystery"] },
+  { name: "Deep Forest", description: "Tall trees and dappled green light.", tags: ["forest", "camping", "fairy tale", "adventure"] },
+  { name: "Desert Sunset", description: "Orange sand dunes and mesas at dusk.", tags: ["desert", "western", "heat", "frontier"] },
+  { name: "Starry Space", description: "A black sky full of stars and a ringed planet.", tags: ["space", "moon", "future", "dream"] },
+  { name: "Cozy Parlor", description: "Wallpapered room with a fireplace and a window.", tags: ["home", "family", "drama", "library"] },
+  { name: "Tropical Beach", description: "Turquoise water, white sand and a bright sun.", tags: ["island", "beach", "tropical", "shipwreck"] },
+];
+
+// Placeholder backdrops so the stage works end to end before backstage exists.
+// Run once: npx convex run pieces:seedBackdrops
+export const seedBackdrops = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const existing = await ctx.db.query("backdrops").first();
+    if (existing) return "already seeded";
+    for (const backdrop of BACKDROP_SEED) await ctx.db.insert("backdrops", backdrop);
+    return `seeded ${BACKDROP_SEED.length} backdrops`;
   },
 });
