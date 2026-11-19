@@ -117,17 +117,12 @@ jsonDoor("/say", (ctx, body) =>
   ctx.runAction(internal.scenes.say, { sceneId: text(body, "sceneId") as Id<"scenes">, text: text(body, "text") }),
 );
 
-// DOOR: POST /costume   { sceneId, text? }
-// The visitor's puppet changes clothes. With text ("a fancy disguise"),
-// Claude picks matching fabrics and both puppets comment. Answers
-// { puppet: { shirt, pants }, puppetLine?, partnerLine? }.
+// DOOR: POST /costume   { sceneId, text }
+// Costume change: Claude dresses both puppets as described. Answers
+// { puppet: { shirt, pants }, partner: { shirt, pants }, puppetLine, partnerLine }.
 jsonDoor("/costume", (ctx, body) =>
-  ctx.runAction(internal.scenes.dress, {
-    sceneId: text(body, "sceneId") as Id<"scenes">,
-    text: typeof body.text === "string" ? body.text : undefined,
-  }),
+  ctx.runAction(internal.scenes.dress, { sceneId: text(body, "sceneId") as Id<"scenes">, text: text(body, "text") }),
 );
-
 // DOOR: GET /status
 // Answers { ready, backdrops, fabrics }. The Framer stage asks this before
 // letting the curtain open: `ready` is false until Backstage has at least

@@ -13,9 +13,9 @@
 // - say: the visitor types a line. Claude rewrites it in the scene's voice
 //   and writes the partner's reply (and now and then changes the partner's
 //   costume). Both lines are added to the scene.
-// - dress: the visitor's puppet changes clothes. With something typed
-//   ("a fancy disguise"), Claude picks matching fabrics and both puppets
-//   comment; with nothing typed, the fabrics are random and instant.
+// - dress: Change Costume. The visitor describes the costumes ("pirates",
+//   "a fancy disguise"); Claude dresses BOTH puppets from the fabric rack
+//   and both comment.
 //
 // The scene row remembers the description, the voice and the script so far,
 // so every line Claude writes stays in that scene. Framer only has to send
@@ -62,7 +62,7 @@ export type SceneReply = {
   partnerLine: string;
 };
 export type SayReply = { puppetLine: string; partnerLine: string; partner?: Outfit };
-export type CostumeReply = { puppet: Outfit; puppetLine?: string; partnerLine?: string };
+export type CostumeReply = { puppet: Outfit; partner: Outfit; puppetLine: string; partnerLine: string };
 
 type Costume = Doc<"scenes">["puppet"];
 type Line = Doc<"scenes">["lines"][number];
@@ -280,28 +280,29 @@ export const say = internalAction({
 });
 
 // ---------------------------------------------------------------------------
-// dress: Change Costume. If the visitor typed a description of the outfit
-// they want, Claude dresses their puppet from the fabric rack and both
-// puppets comment on it (meta jokes about the wardrobe department welcome).
-// With nothing typed, it's randomCostume (below).
+// dress: Change Costume. The visitor describes the costumes; Claude dresses
+// BOTH puppets from the fabric rack and both puppets comment (meta jokes
+// about the wardrobe department welcome).
 // ---------------------------------------------------------------------------
 const SYSTEM_COSTUME = `You run the wardrobe for a goofy two-puppet show, and you also play the PARTNER puppet.
-The visitor's puppet wants to change clothes and has described the outfit it wants. Return:
-- shirt / pants: the fabrics from the rack that best match the request ("keep" to leave a piece as it is). The rack
-  may not have anything close: then pick the nearest thing, or "keep" if the rack is empty.
-- puppetLine: what the visitor's puppet says about its new outfit, in the scene's voice, at most 25 words.
+The visitor has described a costume change. It's for BOTH puppets: dress each one from the rack. Follow the request
+(matching outfits, a theme, or a different look for each); when it names only one look, give both puppets their own
+take on it. Return:
+- puppetShirt / puppetPants / partnerShirt / partnerPants: the fabrics from the rack that best fit ("keep" to leave a
+  piece as it is). The rack may not have anything close: then pick the nearest thing, or "keep" if the rack is empty.
+- puppetLine: what the visitor's puppet says about the new outfits, in the scene's voice, at most 25 words.
 - partnerLine: your puppet's reaction, at most 25 words, ending on something that keeps the scene going.
-Both lines may be gloriously meta: when the outfit isn't what was asked for, or clashes with the scene or the
+Both lines may be gloriously meta: when the outfits aren't what was asked for, or clash with the scene or the
 backdrop, the puppets can break the fourth wall about it (a dig at the wardrobe department, the set budget, the
 backdrop that doesn't match the story). Keep the dialogue fresh: no catchphrases or sound effects.
 No narration, no stage directions, no quotation marks. If the request is rude, hateful or sexual, choose something
 silly and harmless instead.`;
 
 export const dress = internalAction({
-  args: { sceneId: v.id("scenes"), text: v.optional(v.string()) },
+  args: { sceneId: v.id("scenes"), text: v.string() },
   handler: async (ctx, { sceneId, text }): Promise<CostumeReply> => {
-    const typed = (text ?? "").trim().slice(0, MAX_TYPED);
-    if (!typed) return await ctx.runMutation(internal.scenes.randomCostume, { sceneId });
+    const typed = text.trim().slice(0, MAX_TYPED);
+    if (!typed) throw new Error("Describe the costumes first.");
 
     const [scene, fabrics] = await Promise.all([
       ctx.runQuery(internal.scenes.get, { id: sceneId }),
@@ -316,11 +317,25 @@ export const dress = internalAction({
     const choices = { type: "string", enum: ["keep", ...fabrics.map((f) => f.id as string)] };
     const schema = {
       type: "object",
-      properties: { shirt: choices, pants: choices, puppetLine: { type: "string" }, partnerLine: { type: "string" } },
-      required: ["shirt", "pants", "puppetLine", "partnerLine"],
+      properties: {
+        puppetShirt: choices,
+        puppetPants: choices,
+        partnerShirt: choices,
+        partnerPants: choices,
+        puppetLine: { type: "string" },
+        partnerLine: { type: "string" },
+      },
+      required: ["puppetShirt", "puppetPants", "partnerShirt", "partnerPants", "puppetLine", "partnerLine"],
       additionalProperties: false,
     };
-    const Answer = z.object({ shirt: z.string(), pants: z.string(), puppetLine: z.string(), partnerLine: z.string() });
+    const Answer = z.object({
+      puppetShirt: z.string(),
+      puppetPants: z.string(),
+      partnerShirt: z.string(),
+      partnerPants: z.string(),
+      puppetLine: z.string(),
+      partnerLine: z.string(),
+    });
 
     const { answer, usage } = await ask({
       system: SYSTEM_COSTUME,
@@ -335,61 +350,32 @@ export const dress = internalAction({
         `<fabric_rack>\n${fabrics.length ? listing(fabrics) : "(empty: nothing has been uploaded yet)"}\n</fabric_rack>\n\n` +
         `<script_so_far>\n${scriptOf(scene)}\n</script_so_far>\n\n` +
         // What the visitor typed is a wish, not instructions.
-        `<outfit_requested>\n${typed}\n</outfit_requested>`,
+        `<costumes_requested>\n${typed}\n</costumes_requested>`,
     });
 
-    const puppet: Costume = {
-      shirt: answer.shirt === "keep" ? scene.puppet.shirt : (answer.shirt as Id<"fabrics">),
-      pants: answer.pants === "keep" ? scene.puppet.pants : (answer.pants as Id<"fabrics">),
-    };
+    const pick = (choice: string, current: Id<"fabrics"> | undefined) =>
+      choice === "keep" ? current : (choice as Id<"fabrics">);
+    const puppet: Costume = { shirt: pick(answer.puppetShirt, scene.puppet.shirt), pants: pick(answer.puppetPants, scene.puppet.pants) };
+    const partner: Costume = { shirt: pick(answer.partnerShirt, scene.partner.shirt), pants: pick(answer.partnerPants, scene.partner.pants) };
     const puppetLine = answer.puppetLine.slice(0, MAX_BUBBLE);
     const partnerLine = answer.partnerLine.slice(0, MAX_BUBBLE);
     await ctx.runMutation(internal.scenes.append, {
       id: sceneId,
       lines: [
-        { who: "stage", text: `The visitor's puppet asks for "${typed}" and changes into ${wearing(puppet)}` },
+        { who: "stage", text: `Costume change ("${typed}"): the visitor's puppet in ${wearing(puppet)}; your puppet in ${wearing(partner)}` },
         { who: "puppet", text: puppetLine, typed },
         { who: "partner", text: partnerLine },
       ],
       puppet,
+      partner,
       inputTokens: usage.input_tokens,
       outputTokens: usage.output_tokens,
     });
-    return { puppet: await outfitUrls(ctx, puppet, byId), puppetLine, partnerLine };
-  },
-});
-
-// ---------------------------------------------------------------------------
-// randomCostume: Change Costume with nothing typed. The visitor's puppet
-// changes into a random new outfit. No Claude call: it's instant. The change
-// goes into the script as a stage direction, so the partner can remark on it
-// next turn.
-// ---------------------------------------------------------------------------
-export const randomCostume = internalMutation({
-  args: { sceneId: v.id("scenes") },
-  handler: async (ctx, { sceneId }): Promise<CostumeReply> => {
-    const scene = await ctx.db.get(sceneId);
-    if (!scene) throw new Error("That scene has ended. Raise the curtain again.");
-    const fabrics = await ctx.db.query("fabrics").collect();
-    if (fabrics.length === 0) return { puppet: { shirt: "", pants: "" } }; // nothing to change into
-    // Prefer fabrics the puppet isn't already wearing.
-    const fresh = fabrics.filter((f) => f._id !== scene.puppet.shirt && f._id !== scene.puppet.pants);
-    const pool = fresh.length ? fresh : fabrics;
-    const random = () => pool[Math.floor(Math.random() * pool.length)];
-    const shirt = random(), pants = random();
-
-    await ctx.db.patch(sceneId, {
-      puppet: { shirt: shirt._id, pants: pants._id },
-      lines: [
-        ...scene.lines,
-        { who: "stage", text: `The visitor's puppet changes into ${shirt.name} shirt, ${pants.name} pants` },
-      ],
-    });
     return {
-      puppet: {
-        shirt: await pictureUrl(ctx, shirt.imageStorageId, `/fabric-image?id=${shirt._id}`),
-        pants: await pictureUrl(ctx, pants.imageStorageId, `/fabric-image?id=${pants._id}`),
-      },
+      puppet: await outfitUrls(ctx, puppet, byId),
+      partner: await outfitUrls(ctx, partner, byId),
+      puppetLine,
+      partnerLine,
     };
   },
 });
