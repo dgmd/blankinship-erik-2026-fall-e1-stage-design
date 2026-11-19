@@ -3,10 +3,10 @@
 //
 // THE STEPS, IN ORDER (started by the /backstage/add door in http.ts):
 // 1. Load the uploaded file from Convex's file storage.
-// 2. Show Claude a small copy and ask whether it's a BACKDROP (a whole place
-//    to set a scene in) or just a FABRIC. Every upload becomes a fabric (it
-//    gets printed on the puppets' shirts and pants); backdrops are ALSO
-//    added to the backdrop library. Claude also gives a name, a short
+// 2. Show Claude a small copy and ask for a name, a description, tags and a
+//    VOICE. Every upload becomes BOTH a backdrop (a place for a scene) and a
+//    fabric (printed on the puppets' shirts and pants): anything goes in
+//    improv. Claude also gives a name, a short
 //    description and some tags, and for a backdrop, a VOICE: how people
 //    talk there. (Claude reads these words later, when staging a scene.)
 // 3. Save a resized copy (no bigger than the stage needs) and add the new
@@ -59,16 +59,16 @@ export const processUpload = internalAction({
     // the upload so failed ones don't pile up. Successful ones are kept.
     try {
       const image = await load(ctx, storageId); // 1.
-      const { kind, voice, ...meta } = await describe(await preview(image)); // 2.
-      const imageStorageId = await storeResized(ctx, image, kind); // 3.
+      const { voice, ...meta } = await describe(await preview(image)); // 2.
+      const imageStorageId = await storeResized(ctx, image, "backdrop"); // 3.
       await ctx.runMutation(internal.library.add, {
-        kind,
+        kind: "backdrop", // every upload is a backdrop AND a fabric (see library.add)
         ...meta,
-        voice: kind === "backdrop" ? voice : undefined,
+        voice,
         imageStorageId,
         originalStorageId: storageId,
       });
-      console.log(`[backstage] added ${kind} "${meta.name}"`);
+      console.log(`[backstage] added "${meta.name}" (backdrop and fabric)`);
     } catch (err) {
       // Write the problem to the Convex logs (Dashboard → Logs) and stop.
       console.error("[backstage] upload failed:", err);
@@ -122,7 +122,6 @@ async function storeResized(ctx: ActionCtx, image: Image, kind: "backdrop" | "fa
 // The shape of Claude's answer, used both to instruct Claude (as a JSON
 // schema) and to double-check what comes back.
 const Meta = z.object({
-  kind: z.enum(["backdrop", "fabric"]),
   name: z.string(),
   description: z.string(),
   tags: z.array(z.string()),
@@ -141,29 +140,26 @@ async function describe(png: Buffer) {
         schema: {
           type: "object",
           properties: {
-            kind: { type: "string", enum: ["backdrop", "fabric"] },
             name: { type: "string" },
             description: { type: "string" },
             tags: { type: "array", items: { type: "string" } },
             voice: { type: "string" },
           },
-          required: ["kind", "name", "description", "tags", "voice"],
+          required: ["name", "description", "tags", "voice"],
           additionalProperties: false,
         },
       },
     },
     system: `You catalog uploads for a goofy little puppet theater. Another assistant will later read your entries,
 without seeing the pictures, to stage scenes. So describe what the picture shows plainly.
-- kind: "backdrop" if it shows a whole place a scene could happen in (a beach, a spaceship bridge, a kitchen,
-  a jungle). Anything else is a "fabric" (flowers, an animal, a pattern, an object): describe it as a print for
-  the puppets' clothes (a photo of a cat becomes "cat print"). Every upload, backdrops included, is ALSO
-  available as a fabric, so when in doubt choose "fabric".
+- In this improv theater ANY picture can be both a place to set a scene in (a backdrop) and a print for the puppets'
+  clothes (a fabric): a plaid becomes the Plaid Dimension, a cat becomes a cat-print shirt. Describe it so both work.
 - name: 1 to 3 words, Title Case, e.g. "Miami Beach" or "Cat Print".
 - description: one short sentence about what it looks like.
 - tags: 3 to 6 lowercase words for settings, moods and stories it suits.
-- voice: for a backdrop, one sentence on how people talk in this place, with a sense of humor: rhythm, vocabulary and
-  attitude, e.g. "Breezy 80s Miami beach slang: laid-back, sun-drunk and a little flashy." No catchphrases or sound
-  effects (no animal noises). For a fabric, an empty string.`,
+- voice: one sentence on how people would talk if a scene took place in (or on, or inside) this picture, with a sense
+  of humor: rhythm, vocabulary and attitude, e.g. "Breezy 80s Miami beach slang: laid-back, sun-drunk and a little
+  flashy." No catchphrases or sound effects (no animal noises).`,
     messages: [
       {
         role: "user",
@@ -179,3 +175,22 @@ without seeing the pictures, to stage scenes. So describe what the picture shows
   if (!text || text.type !== "text") throw new Error("No description returned.");
   return Meta.parse(JSON.parse(text.text));
 }
+
+// ---------------------------------------------------------------------------
+// One-off: uploads that were filed as fabric-only (before every upload became
+// both) get their backdrop and voice now. Safe to run twice. Run:
+//   npx convex run backstage:backdropsFromFabrics
+// ---------------------------------------------------------------------------
+export const backdropsFromFabrics = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const added: string[] = [];
+    for (const fabric of await ctx.runQuery(internal.library.fabricsWithoutBackdrop, {})) {
+      const image = await load(ctx, fabric.originalStorageId ?? fabric.imageStorageId);
+      const { voice, ...meta } = await describe(await preview(image));
+      await ctx.runMutation(internal.library.addBackdrop, { ...meta, voice, imageStorageId: fabric.imageStorageId, originalStorageId: fabric.originalStorageId });
+      added.push(meta.name);
+    }
+    return added.length ? `added backdrops: ${added.join(", ")}` : "nothing to add";
+  },
+});

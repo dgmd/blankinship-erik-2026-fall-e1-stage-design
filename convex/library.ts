@@ -135,6 +135,8 @@ function asFabric(item: { name: string; description: string; tags: string[]; ima
 
 // One-off: backdrops uploaded before every upload became a fabric get their
 // fabric now. Safe to run twice. Run:  npx convex run library:fabricsFromBackdrops
+// (The reverse, fabric-only uploads getting a backdrop, needs Claude for the
+// voice: see backstage:backdropsFromFabrics.)
 export const fabricsFromBackdrops = internalMutation({
   args: {},
   handler: async (ctx) => {
@@ -155,4 +157,30 @@ export const fabricsFromBackdrops = internalMutation({
 export const fileUrl = internalQuery({
   args: { id: v.id("_storage") },
   handler: async (ctx, { id }) => ctx.storage.getUrl(id),
+});
+
+// Fabrics that have no backdrop made from the same picture yet.
+export const fabricsWithoutBackdrop = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const backdrops = await ctx.db.query("backdrops").collect();
+    const have = new Set(backdrops.map((b) => b.imageStorageId));
+    return (await ctx.db.query("fabrics").collect())
+      .filter((f) => f.imageStorageId && !have.has(f.imageStorageId))
+      .map((f) => ({ name: f.name, imageStorageId: f.imageStorageId!, originalStorageId: f.originalStorageId }));
+  },
+});
+
+export const addBackdrop = internalMutation({
+  args: {
+    name: v.string(),
+    description: v.string(),
+    tags: v.array(v.string()),
+    voice: v.string(),
+    imageStorageId: v.id("_storage"),
+    originalStorageId: v.optional(v.id("_storage")),
+  },
+  handler: async (ctx, item) => {
+    await ctx.db.insert("backdrops", item);
+  },
 });
