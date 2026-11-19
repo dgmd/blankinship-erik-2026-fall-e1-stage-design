@@ -5,16 +5,19 @@
 // web addresses, just like loading a page. Each address below is a door
 // (a "route") with a job:
 //
-//   POST /pick            the Framer site sends the play; we answer with
-//                         Claude's chosen backdrop and pieces
-//   OPTIONS /pick         a permission check browsers do before the POST
-//   GET /piece-image      draws a placeholder picture for a set piece
+//   POST /pick            the visitor describes a scene (Curtain Up or
+//                         Change Scene); we answer with the staging
+//   POST /say             the visitor's puppet speaks; the partner replies
+//   POST /costume         the visitor's puppet changes clothes
+//   GET /status           is there a backdrop yet? (the curtain waits)
+//   (each also answers OPTIONS, a permission check browsers do first)
 //   GET /backdrop-image   draws a placeholder picture for a backdrop
+//   GET /fabric-image     draws a placeholder pattern for a fabric
 //   POST /backstage/upload-url  gives the backstage Image Picker a one-time
 //                         address to upload a picture to
 //   POST /backstage/add   the backstage form (sent by Framer) says "add this
 //                         uploaded picture to the library"; Claude decides
-//                         whether it's a set piece or a backdrop
+//                         whether it's a backdrop or a fabric
 //
 // The full addresses start with https://YOUR-DEPLOYMENT.convex.site
 //
@@ -32,6 +35,7 @@
 import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
+import type { ActionCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 
 // CORS ("Cross-Origin Resource Sharing") headers.
@@ -50,51 +54,92 @@ const CORS = {
 // Start an empty list of doors. Each http.route(...) below adds one.
 const http = httpRouter();
 
-// DOOR: POST /pick
-// The Framer site sends { "text": "A storm at sea..." } here and gets back
-// { "backdrop": {...}, "pieces": [left, center, right] }.
-http.route({
-  path: "/pick",
-  method: "POST",
-  // "async" means this function may wait for slow things (like Claude);
-  // "await" is where it waits. `request` is everything the browser sent.
-  handler: httpAction(async (ctx, request) => {
-    // "try" means: attempt these steps; if anything fails, jump to
-    // "catch" below and send back a polite error instead of crashing.
-    try {
-      // Read the JSON the browser sent and pull out its "text" field.
-      const { text } = (await request.json()) as { text?: unknown };
-      // Make sure "text" really is text. If not, stop with an error.
-      if (typeof text !== "string") throw new Error("Expected { text: string }.");
+// ---------------------------------------------------------------------------
+// THE SHOW: three doors the Framer stage uses. Each takes JSON and answers
+// with JSON. Errors come back with status 400 and { "error": "..." }.
+// ---------------------------------------------------------------------------
 
-      // Find the visitor's IP address. Requests pass through a few
-      // computers on the way here; each one adds an address to the
-      // x-forwarded-for header, separated by commas. The first one is the
-      // visitor. "|| undefined" means "if there isn't one, leave it empty".
-      const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || undefined;
+// Finds the visitor's IP address. Requests pass through a few computers on
+// the way here; each one adds an address to the x-forwarded-for header,
+// separated by commas. The first one is the visitor.
+function visitorIp(request: Request) {
+  return request.headers.get("x-forwarded-for")?.split(",")[0].trim() || undefined;
+}
 
-      // Hand the work to the picker in pick.ts and wait for its answer.
-      const staging = await ctx.runAction(internal.pick.pick, { text, ip });
+// Adds a door that accepts JSON, plus the browser's OPTIONS "am I allowed?"
+// knock that comes before it. `answer` does the work and returns the reply.
+function jsonDoor(path: string, answer: (ctx: ActionCtx, body: Record<string, unknown>, request: Request) => Promise<unknown>) {
+  http.route({
+    path,
+    method: "POST",
+    handler: httpAction(async (ctx, request) => {
+      // "try" means: attempt these steps; if anything fails, jump to
+      // "catch" and send back a polite error instead of crashing.
+      try {
+        const body = (await request.json()) as Record<string, unknown>;
+        return Response.json(await answer(ctx, body, request), { headers: CORS });
+      } catch (err) {
+        // Convex wraps errors like "Uncaught Error: <message>\n at handler...".
+        // Keep just the message, so Framer can show it to the visitor.
+        let message = (err instanceof Error ? err.message : String(err)).split("\n")[0];
+        message = message.replace(/^Uncaught \w*Error: /, "");
+        // A sceneId that isn't a real id means the scene is gone.
+        if (message.startsWith("ArgumentValidationError")) message = "That scene has ended. Raise the curtain again.";
+        return Response.json({ error: message }, { status: 400, headers: CORS });
+      }
+    }),
+  });
+  http.route({ path, method: "OPTIONS", handler: httpAction(async () => new Response(null, { headers: CORS })) });
+}
 
-      // Send the answer back to the browser as JSON.
-      return Response.json(staging, { headers: CORS });
-    } catch (err) {
-      // Something failed. Turn the problem into a short message and send
-      // it back with status 400, the web's code for "that didn't work".
-      const message = err instanceof Error ? err.message : String(err);
-      return Response.json({ error: message }, { status: 400, headers: CORS });
-    }
+// Checks that a field is text, or stops with an error.
+function text(body: Record<string, unknown>, field: string): string {
+  const value = body[field];
+  if (typeof value !== "string") throw new Error(`Expected "${field}" to be text.`);
+  return value;
+}
+
+// DOOR: POST /pick   { text, sceneId? }
+// Curtain Up (no sceneId) or Change Scene (the current sceneId, so the
+// puppets keep their costumes). Answers with the new scene: its sceneId,
+// backdrop, both costumes and the partner's opening line (see scenes.ts).
+jsonDoor("/pick", (ctx, body, request) =>
+  ctx.runAction(internal.scenes.start, {
+    text: text(body, "text"),
+    ip: visitorIp(request),
+    previousSceneId: typeof body.sceneId === "string" && body.sceneId ? (body.sceneId as Id<"scenes">) : undefined,
   }),
-});
+);
 
-// DOOR: OPTIONS /pick
-// Before a browser POSTs JSON to another site, it first knocks with an
-// OPTIONS request to ask "am I allowed?". We answer with the CORS headers,
-// which say yes. (null means the answer has no content, only headers.)
+// DOOR: POST /say   { sceneId, text }
+// The visitor's puppet speaks. Answers { puppetLine, partnerLine, partner? }.
+jsonDoor("/say", (ctx, body) =>
+  ctx.runAction(internal.scenes.say, { sceneId: text(body, "sceneId") as Id<"scenes">, text: text(body, "text") }),
+);
+
+// DOOR: POST /costume   { sceneId, text? }
+// The visitor's puppet changes clothes. With text ("a fancy disguise"),
+// Claude picks matching fabrics and both puppets comment. Answers
+// { puppet: { shirt, pants }, puppetLine?, partnerLine? }.
+jsonDoor("/costume", (ctx, body) =>
+  ctx.runAction(internal.scenes.dress, {
+    sceneId: text(body, "sceneId") as Id<"scenes">,
+    text: typeof body.text === "string" ? body.text : undefined,
+  }),
+);
+
+// DOOR: GET /status
+// Answers { ready, backdrops, fabrics }. The Framer stage asks this before
+// letting the curtain open: `ready` is false until Backstage has at least
+// one backdrop.
 http.route({
-  path: "/pick",
-  method: "OPTIONS",
-  handler: httpAction(async () => new Response(null, { headers: CORS })),
+  path: "/status",
+  method: "GET",
+  handler: httpAction(async (ctx) =>
+    Response.json(await ctx.runQuery(internal.library.status, {}), {
+      headers: { ...CORS, "Cache-Control": "no-store" },
+    }),
+  ),
 });
 
 // ---------------------------------------------------------------------------
@@ -143,37 +188,51 @@ function svgResponse(svg: string) {
   });
 }
 
-// DOOR: GET /piece-image?id=...
+// Draws a repeating pattern for a fabric that has no picture yet: stripes,
+// dots, checks or zigzags (chosen by the name), in two colors.
+function fabricSvg(name: string) {
+  const hash = [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const bg = PALETTE[hash % PALETTE.length];
+  const fg = ["#f0ebdf", "#d4a73a", "#1d2b53", "#ff77a8"][(hash >> 3) % 4];
+  const motifs = [
+    `<rect width="20" height="40" fill="${fg}"/>`, // stripes
+    `<circle cx="20" cy="20" r="9" fill="${fg}"/>`, // dots
+    `<rect width="20" height="20" fill="${fg}"/><rect x="20" y="20" width="20" height="20" fill="${fg}"/>`, // checks
+    `<path d="M0 30 L10 10 L20 30 L30 10 L40 30" stroke="${fg}" stroke-width="6" fill="none"/>`, // zigzag
+  ];
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400">
+<defs><pattern id="p" width="40" height="40" patternUnits="userSpaceOnUse">${motifs[(hash >> 5) % motifs.length]}</pattern></defs>
+<rect width="400" height="400" fill="${bg}"/><rect width="400" height="400" fill="url(#p)"/>
+</svg>`;
+}
+
+// DOOR: GET /fabric-image?id=...
 // The part after "?" is a query: extra details in the address. Here it's
-// the id of the set piece to draw.
+// the id of the fabric to draw.
 http.route({
-  path: "/piece-image",
+  path: "/fabric-image",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
-    // Read the id out of the address.
     const id = new URL(request.url).searchParams.get("id");
-    // Look the piece up in the database. "? ... : null" means: if there is
-    // an id, look it up; otherwise use null (nothing). ".catch(() => null)"
-    // also turns a badly formed id into null instead of an error.
-    const piece = id
-      ? await ctx.runQuery(internal.pieces.get, { id: id as Id<"setPieces"> }).catch(() => null)
+    // ".catch(() => null)" turns a badly formed id into "not found".
+    const fabric = id
+      ? await ctx.runQuery(internal.library.getFabric, { id: id as Id<"fabrics"> }).catch(() => null)
       : null;
-    // No such piece: answer 404, the web's code for "not found".
-    if (!piece) return new Response("Not found", { status: 404, headers: CORS });
-    // Draw a 180×220 card with the piece's name in 18px letters.
-    return svgResponse(placeholderSvg(piece.name, 180, 220, 18));
+    if (!fabric) return new Response("Not found", { status: 404, headers: CORS });
+    return svgResponse(fabricSvg(fabric.name));
   }),
 });
 
 // DOOR: GET /backdrop-image?id=...
-// Same as above, but for backdrops, drawn wide (1600×900) with big letters.
+// A labeled card for a backdrop that has no picture yet, drawn wide
+// (1600×900) with big letters.
 http.route({
   path: "/backdrop-image",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
     const id = new URL(request.url).searchParams.get("id");
     const backdrop = id
-      ? await ctx.runQuery(internal.pieces.getBackdrop, { id: id as Id<"backdrops"> }).catch(() => null)
+      ? await ctx.runQuery(internal.library.getBackdrop, { id: id as Id<"backdrops"> }).catch(() => null)
       : null;
     if (!backdrop) return new Response("Not found", { status: 404, headers: CORS });
     return svgResponse(placeholderSvg(backdrop.name, 1600, 900, 64));
@@ -227,7 +286,7 @@ http.route({
       return Response.json({ error: "No image uploaded." }, { status: 400 });
     }
 
-    // Pixelating and asking Claude takes a few seconds, so don't make Framer
+    // Resizing and asking Claude takes a few seconds, so don't make Framer
     // wait: schedule the work to start right away (0 ms) and answer "OK".
     await ctx.scheduler.runAfter(0, internal.backstage.processUpload, {
       storageId: fields.Image as Id<"_storage">,

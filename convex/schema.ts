@@ -3,7 +3,7 @@
 //
 // A database is where the backend keeps information permanently, even after
 // the computer restarts. Convex stores it in "tables". A table is like a
-// spreadsheet: each ROW is one thing (one set piece, one play), and each
+// spreadsheet: each ROW is one thing (one backdrop, one scene), and each
 // row has the same named COLUMNS (name, description, ...).
 //
 // This file lists every table and the columns each row must have. Convex
@@ -24,55 +24,71 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+// A costume: which fabric is printed on the shirt and which on the pants.
+// Either may be empty (no fabrics uploaded yet): the puppet then wears its
+// plain default clothes.
+const costume = v.object({ shirt: v.optional(v.id("fabrics")), pants: v.optional(v.id("fabrics")) });
+
 // "export default" hands this layout to Convex.
 export default defineSchema({
-  // SET PIECES: the props Claude can put on stage, like "Lighthouse".
-  // Backstage (coming later) will let you add and edit these.
-  setPieces: defineTable({
-    name: v.string(), // e.g. "Lighthouse"
-    description: v.string(), // e.g. "A striped lighthouse on a rocky base."
-    tags: v.array(v.string()), // keywords that help Claude choose, e.g. ["sea", "storm"]
-    // Where the uploaded picture is kept in Convex's file storage. Optional:
-    // until a piece has a picture, /piece-image (in http.ts) draws a
-    // labeled placeholder card instead.
-    imageStorageId: v.optional(v.id("_storage")),
-    // The picture exactly as it was uploaded, before pixelating. Kept for
-    // reference only; the stage never shows it. Optional: the starter
-    // pieces have none.
-    originalStorageId: v.optional(v.id("_storage")),
-  }),
-
-  // BACKDROPS: big painted scenes shown behind the set, like "Stormy Sea".
-  // They fill the Proscenium in Framer. Claude picks one per play.
+  // BACKDROPS: big scenes shown behind the stage, like "Miami Beach".
+  // They fill the Proscenium in Framer. Claude picks one per scene.
   backdrops: defineTable({
     name: v.string(),
     description: v.string(),
     tags: v.array(v.string()),
-    // Same idea as above: until there's an uploaded picture,
-    // /backdrop-image draws a labeled placeholder.
+    // How people talk in front of this backdrop, e.g. "breezy 80s beach
+    // slang". Claude uses it to restyle what the visitor types. Optional:
+    // backdrops added before voices existed have none, and Claude invents one.
+    voice: v.optional(v.string()),
+    // Where the picture is kept in Convex's file storage. Optional: until a
+    // backdrop has a picture, /backdrop-image (in http.ts) draws a labeled
+    // placeholder card instead.
     imageStorageId: v.optional(v.id("_storage")),
-    originalStorageId: v.optional(v.id("_storage")), // as uploaded (see setPieces)
+    // The picture exactly as it was uploaded. Kept for reference.
+    originalStorageId: v.optional(v.id("_storage")),
   }),
 
-  // PLAYS: the history. One row is added every time a visitor clicks Raise:
-  // what they typed and what Claude chose (or why it failed).
-  plays: defineTable({
-    text: v.string(), // what the visitor typed
-    // The visitor's IP address: a number that identifies their internet
-    // connection, like a return address on an envelope.
-    ip: v.optional(v.string()),
-    // The chosen backdrop. We save its name as well as its id, so the
-    // history still reads well if the backdrop is later renamed or deleted.
-    backdrop: v.optional(v.object({ id: v.id("backdrops"), name: v.string() })),
-    // The three chosen pieces, in order: left, center, right.
-    pieces: v.optional(v.array(v.object({ id: v.id("setPieces"), name: v.string() }))),
-    error: v.optional(v.string()), // if the pick failed: what went wrong
-    model: v.string(), // which Claude model answered, e.g. "claude-sonnet-5-5"
-    durationMs: v.number(), // how long the pick took, in milliseconds (1000 = 1 second)
+  // FABRICS: patterns the two characters wear on their shirts and pants,
+  // like "Leopard Print". Any upload that isn't a backdrop becomes a fabric.
+  fabrics: defineTable({
+    name: v.string(),
+    description: v.string(),
+    tags: v.array(v.string()),
+    // Same idea as backdrops: until there's a picture, /fabric-image draws
+    // a placeholder pattern.
+    imageStorageId: v.optional(v.id("_storage")),
+    originalStorageId: v.optional(v.id("_storage")),
+  }),
+
+  // SCENES: one row per scene a visitor stages (Curtain Up or Change
+  // Scene). It remembers everything Claude needs to keep the scene going,
+  // and doubles as the history.
+  scenes: defineTable({
+    description: v.string(), // what the visitor typed to describe the scene
+    ip: v.optional(v.string()), // the visitor's internet address
+    backdrop: v.id("backdrops"),
+    voice: v.string(), // how lines are restyled in this scene
+    // When the backdrop doesn't really fit the scene asked for, Claude's one-line
+    // note about it (e.g. "They asked for Miami Beach but got a jungle"), so
+    // the puppets can break the fourth wall about it.
+    setNote: v.optional(v.string()),
+    puppet: costume, // the visitor's character
+    partner: costume, // Claude's character
+    // Everything said so far, in order. `who` is "puppet", "partner" or
+    // "stage" (a stage direction, like a costume change). For the puppet,
+    // `typed` keeps what the visitor actually typed, before restyling.
+    lines: v.array(
+      v.object({
+        who: v.union(v.literal("puppet"), v.literal("partner"), v.literal("stage")),
+        text: v.string(),
+        typed: v.optional(v.string()),
+      }),
+    ),
     // Tokens are the small chunks of text Claude reads and writes (roughly
-    // ¾ of a word each). Anthropic charges per token, so these tell us
-    // what each pick cost.
-    inputTokens: v.optional(v.number()), // tokens Claude read
-    outputTokens: v.optional(v.number()), // tokens Claude wrote
+    // ¾ of a word each). Anthropic charges per token; these add up every
+    // Claude call made for this scene.
+    inputTokens: v.number(),
+    outputTokens: v.number(),
   }),
 });

@@ -10,8 +10,8 @@
 
 import type * as backstage from "../backstage.js";
 import type * as http from "../http.js";
-import type * as pick from "../pick.js";
-import type * as pieces from "../pieces.js";
+import type * as library from "../library.js";
+import type * as scenes from "../scenes.js";
 
 import type {
   ApiFromModules,
@@ -22,8 +22,8 @@ import type {
 declare const fullApi: ApiFromModules<{
   backstage: typeof backstage;
   http: typeof http;
-  pick: typeof pick;
-  pieces: typeof pieces;
+  library: typeof library;
+  scenes: typeof scenes;
 }>;
 
 /**
