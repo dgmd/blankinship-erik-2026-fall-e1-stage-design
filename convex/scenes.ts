@@ -186,7 +186,7 @@ export const start = internalAction({
     // Changing scene: the puppets keep their costumes (and faces).
     const puppet = previous?.puppet ?? ((answer.puppet ?? {}) as Costume);
     const partner = previous?.partner ?? ((answer.partner ?? {}) as Costume);
-    const opening = answer.opening.slice(0, MAX_BUBBLE);
+    const opening = bubble(answer.opening);
 
     const sceneId = await ctx.runMutation(internal.scenes.insert, {
       description,
@@ -296,8 +296,8 @@ export const say = internalAction({
         `<visitor_typed>\n${typed}\n</visitor_typed>`,
     });
 
-    const puppetLine = answer.puppetLine.slice(0, MAX_BUBBLE);
-    const partnerLine = answer.partnerLine.slice(0, MAX_BUBBLE);
+    const puppetLine = bubble(answer.puppetLine);
+    const partnerLine = bubble(answer.partnerLine);
     const partner: Costume = {
       shirt: keepOr(answer.partnerShirt, scene.partner.shirt),
       pants: keepOr(answer.partnerPants, scene.partner.pants),
@@ -423,8 +423,8 @@ export const dress = internalAction({
       pants: keepOr(answer.partnerPants, scene.partner.pants),
       face: keepOr(answer.partnerFace, scene.partner.face),
     };
-    const puppetLine = answer.puppetLine.slice(0, MAX_BUBBLE);
-    const partnerLine = answer.partnerLine.slice(0, MAX_BUBBLE);
+    const puppetLine = bubble(answer.puppetLine);
+    const partnerLine = bubble(answer.partnerLine);
     await ctx.runMutation(internal.scenes.append, {
       id: sceneId,
       lines: [
@@ -503,7 +503,7 @@ export const reactToFaces = internalAction({
         `<just_now>\n${lines.map((l) => l.text).join("\n")}\n</just_now>`,
     });
 
-    const partnerLine = answer.partnerLine.slice(0, MAX_BUBBLE);
+    const partnerLine = bubble(answer.partnerLine);
     lines.push({ who: "partner", text: partnerLine });
     await ctx.runMutation(internal.scenes.append, {
       id: args.sceneId,
@@ -616,6 +616,20 @@ function sameCostume(a: Costume, b: Costume) {
 function wearingIn(byId: Map<string, { name: string }>) {
   const fabricName = (id: string | undefined) => (id && byId.get(id)?.name) || "plain";
   return (c: Costume) => `the ${faceOf(c)} face, ${fabricName(c.shirt)} shirt, ${fabricName(c.pants)} pants`;
+}
+
+// Tidies a line for a speech bubble. Claude now and then leaves bits of its
+// JSON answer in a line (a stray "}" at the end); the puppets never say
+// braces or brackets, so those go, along with wrapping quotes and doubled
+// spaces. Then the line is cut to MAX_BUBBLE characters.
+function bubble(line: string) {
+  return line
+    .replace(/[{}\[\]]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^["“”]+|["“”]+$/g, "")
+    .trim()
+    .slice(0, MAX_BUBBLE);
 }
 
 // The script so far, as Claude reads it: the last few lines, labeled.
