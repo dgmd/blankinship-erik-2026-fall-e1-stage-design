@@ -24,10 +24,15 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-// A costume: which fabric is printed on the shirt and which on the pants.
-// Either may be empty (no fabrics uploaded yet): the puppet then wears its
-// plain default clothes.
-const costume = v.object({ shirt: v.optional(v.id("fabrics")), pants: v.optional(v.id("fabrics")) });
+// A costume: which fabric is printed on the shirt and which on the pants,
+// and which emoji the puppet wears as its face (a mask, like 😎; see
+// faces.ts). Fabrics may be empty (no fabrics uploaded yet): the puppet then
+// wears its plain default clothes. No face means the default 🙂.
+const costume = v.object({
+  shirt: v.optional(v.id("fabrics")),
+  pants: v.optional(v.id("fabrics")),
+  face: v.optional(v.string()),
+});
 
 // "export default" hands this layout to Convex.
 export default defineSchema({
@@ -75,9 +80,13 @@ export default defineSchema({
     setNote: v.optional(v.string()),
     puppet: costume, // the visitor's character
     partner: costume, // Claude's character
+    // The faces Claude may choose from: the Emoji Head picker's list, sent by
+    // Framer with the scene. Optional: scenes from before had none.
+    faces: v.optional(v.array(v.string())),
     // Everything said so far, in order. `who` is "puppet", "partner" or
-    // "stage" (a stage direction, like a costume change). For the puppet,
-    // `typed` keeps what the visitor actually typed, before restyling.
+    // "stage" (a stage direction, like a costume change or a new face). For
+    // the puppet, `typed` keeps what the visitor actually typed, before
+    // restyling.
     lines: v.array(
       v.object({
         who: v.union(v.literal("puppet"), v.literal("partner"), v.literal("stage")),

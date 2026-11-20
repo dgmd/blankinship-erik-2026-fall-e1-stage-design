@@ -9,6 +9,7 @@
  */
 
 import type * as backstage from "../backstage.js";
+import type * as faces from "../faces.js";
 import type * as http from "../http.js";
 import type * as library from "../library.js";
 import type * as scenes from "../scenes.js";
@@ -21,6 +22,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   backstage: typeof backstage;
+  faces: typeof faces;
   http: typeof http;
   library: typeof library;
   scenes: typeof scenes;

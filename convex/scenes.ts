@@ -5,7 +5,7 @@
 // says whatever the visitor types, restyled to suit the scene. Claude's
 // puppet (stage right) answers like an improv actor, keeping the scene going.
 //
-// THE THREE JOBS, each started by a door in http.ts:
+// THE JOBS, each started by a door in http.ts:
 // - start: the visitor describes a scene (Curtain Up or Change Scene).
 //   Claude picks a backdrop, settles on a VOICE for the scene, dresses both
 //   puppets, and writes the partner's opening line. We save it all as a
@@ -16,6 +16,16 @@
 // - dress: Change Costume. The visitor describes the costumes ("pirates",
 //   "a fancy disguise"); Claude dresses BOTH puppets from the fabric rack
 //   and both comment.
+// - reactToFaces: the visitor clicked a puppet's head (either one) and
+//   picked a new face. We note it in the script and the partner reacts.
+//
+// FACES: each puppet's head is one big emoji, worn like a mask (faces.ts).
+// Which faces exist is up to Framer: the Emoji Head's picker list comes with
+// each new scene (Curtain Up, Change Scene) and is saved on the scene row.
+// Faces belong to the costume: Claude picks them when a scene starts, may
+// change them in a costume change, and swaps them now and then mid-scene
+// when a puppet's mood turns. Every prompt says what each puppet is wearing,
+// face included, so the puppets know their faces and can joke about them.
 //
 // The scene row remembers the description, the voice and the script so far,
 // so every line Claude writes stays in that scene. Framer only has to send
@@ -36,6 +46,7 @@ import { internalAction, internalMutation, internalQuery } from "./_generated/se
 import type { Doc, Id } from "./_generated/dataModel";
 import type { ActionCtx, MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
+import { DEFAULT_FACE, MAX_FACE } from "./faces";
 
 // Which Claude model answers. Sonnet is quick, which matters: the visitor
 // is waiting to see their line appear.
@@ -53,7 +64,8 @@ const SCRIPT_WINDOW = 16;
 // What Framer receives. Costume pictures are web addresses ("URLs") Framer
 // puts straight into the Character's Shirt Image and Pants Image. An empty
 // address means "no fabric": the puppet keeps its plain default clothes.
-type Outfit = { shirt: string; pants: string };
+// `face` is the emoji for the Character's Face.
+type Outfit = { shirt: string; pants: string; face: string };
 export type SceneReply = {
   sceneId: Id<"scenes">;
   backdrop: { name: string; imageUrl: string };
@@ -61,11 +73,16 @@ export type SceneReply = {
   partner: Outfit;
   partnerLine: string;
 };
-export type SayReply = { puppetLine: string; partnerLine: string; partner?: Outfit };
+// `puppet` / `partner` only come back when that puppet changed.
+export type SayReply = { puppetLine: string; partnerLine: string; puppet?: Outfit; partner?: Outfit };
 export type CostumeReply = { puppet: Outfit; partner: Outfit; puppetLine: string; partnerLine: string };
 
 type Costume = Doc<"scenes">["puppet"];
 type Line = Doc<"scenes">["lines"][number];
+
+// The faces Claude may choose from, plus "keep" (no change). The list is the
+// Emoji Head's picker in Framer, sent with each new scene and saved on it.
+const faceOrKeep = (faces: string[] | undefined) => ({ type: "string", enum: ["keep", ...(faces ?? [])] });
 
 // ---------------------------------------------------------------------------
 // start: stage a new scene. If `previousSceneId` is given (Change Scene),
@@ -85,6 +102,8 @@ The visitor describes the scene they want, which may include a setting, a situat
   Describe a way of talking (rhythm, vocabulary, attitude), never a catchphrase, a pet word or a sound effect
   (no "squawk", no "psst"), even if the backdrop's voice mentions one.
 - costumes: a shirt fabric and a pants fabric for each puppet, from the rack. Fitting or gloriously mismatched.
+- faces: each puppet's head is one big emoji, worn like a mask. Pick a face for each from the list, part of the
+  costume: one that suits the scene and the character it's playing (a 🤠 for the sheriff, a 🥸 for the spy).
 - opening: the partner's first line, in the voice, at most 25 words. Set up the situation and hand the visitor
   something to react to. No stage directions, no quotation marks. If backdropFits is false, break the fourth wall:
   the partner notices the wrong scenery and jokes about it (grumbling at the stage crew, the set department, the
@@ -92,8 +111,13 @@ The visitor describes the scene they want, which may include a setting, a situat
 If the description is rude, hateful or sexual, stage a harmless, silly scene loosely inspired by it instead.`;
 
 export const start = internalAction({
-  args: { text: v.string(), ip: v.optional(v.string()), previousSceneId: v.optional(v.id("scenes")) },
-  handler: async (ctx, { text, ip, previousSceneId }): Promise<SceneReply> => {
+  args: {
+    text: v.string(),
+    ip: v.optional(v.string()),
+    previousSceneId: v.optional(v.id("scenes")),
+    faces: v.optional(v.array(v.string())), // the picker's faces, from Framer
+  },
+  handler: async (ctx, { text, ip, previousSceneId, faces: sentFaces }): Promise<SceneReply> => {
     const description = text.trim().slice(0, MAX_DESCRIPTION);
     if (!description) throw new Error("Describe a scene first.");
 
@@ -103,20 +127,28 @@ export const start = internalAction({
       previousSceneId ? ctx.runQuery(internal.scenes.get, { id: previousSceneId }) : null,
     ]);
     if (backdrops.length < 1) throw new Error("Backstage has no backdrops yet. Upload one first!");
+    const faces = sentFaces?.length ? sentFaces : previous?.faces;
 
     // The exact answer we require. "enum" lists the only allowed values, so
     // Claude can only choose items that really exist.
     const backdropIds = backdrops.map((b) => b.id as string);
     const fabricIds = fabrics.map((f) => f.id as string);
+    // With no fabrics uploaded yet, there's nothing to dress the puppets
+    // in; with no face list from Framer, no faces to choose. We only ask for
+    // what exists.
+    const dress = fabricIds.length > 0;
+    const masks = !!faces?.length;
+    const fabric = { type: "string", enum: fabricIds };
     const outfit = {
       type: "object",
-      properties: { shirt: { type: "string", enum: fabricIds }, pants: { type: "string", enum: fabricIds } },
-      required: ["shirt", "pants"],
+      properties: {
+        ...(dress ? { shirt: fabric, pants: fabric } : {}),
+        ...(masks ? { face: { type: "string", enum: faces } } : {}),
+      },
+      required: [...(dress ? ["shirt", "pants"] : []), ...(masks ? ["face"] : [])],
       additionalProperties: false,
     };
-    // With no fabrics uploaded yet, there's nothing to dress the puppets
-    // in, so we don't ask for costumes at all.
-    const dress = fabricIds.length > 0;
+    const outfits = dress || masks;
     const schema = {
       type: "object",
       properties: {
@@ -124,13 +156,13 @@ export const start = internalAction({
         backdropFits: { type: "boolean" },
         setNote: { type: "string" },
         voice: { type: "string" },
-        ...(dress ? { puppet: outfit, partner: outfit } : {}),
+        ...(outfits ? { puppet: outfit, partner: outfit } : {}),
         opening: { type: "string" },
       },
-      required: ["backdrop", "backdropFits", "setNote", "voice", ...(dress ? ["puppet", "partner"] : []), "opening"],
+      required: ["backdrop", "backdropFits", "setNote", "voice", ...(outfits ? ["puppet", "partner"] : []), "opening"],
       additionalProperties: false,
     };
-    const Outfit = z.object({ shirt: z.string(), pants: z.string() }).optional();
+    const Outfit = z.object({ shirt: z.string().optional(), pants: z.string().optional(), face: z.string().optional() }).optional();
     const Answer = z.object({
       backdrop: z.string(),
       backdropFits: z.boolean(),
@@ -151,7 +183,7 @@ export const start = internalAction({
         `<scene_description>\n${description}\n</scene_description>`,
     });
 
-    // Changing scene: the puppets keep their costumes.
+    // Changing scene: the puppets keep their costumes (and faces).
     const puppet = previous?.puppet ?? ((answer.puppet ?? {}) as Costume);
     const partner = previous?.partner ?? ((answer.partner ?? {}) as Costume);
     const opening = answer.opening.slice(0, MAX_BUBBLE);
@@ -165,6 +197,7 @@ export const start = internalAction({
       setNote: answer.backdropFits ? undefined : answer.setNote || undefined,
       puppet,
       partner,
+      faces,
       lines: [{ who: "partner", text: opening }],
       inputTokens: usage.input_tokens,
       outputTokens: usage.output_tokens,
@@ -201,6 +234,11 @@ Keep the dialogue fresh: no recurring catchphrases, pet words or sound effects (
 unless the visitor's own line brings one in. Don't start your line the same way as earlier lines in the script.
 - partnerShirt / partnerPants: usually "keep". Now and then (about one turn in five, or when the story calls for it,
   like a disguise or a dramatic reveal) change into a fabric from the rack. If you do, you can mention it in your line.
+- partnerFace: each puppet's head is one big emoji, worn like a mask, and both puppets know what face they have on.
+  Usually "keep". When your puppet's mood clearly turns (shock, a crush, a sulk, a disguise), swap to a face from the
+  list that shows it: more often than clothes, maybe one turn in three. Never put on the face you already wear.
+- puppetFace: "keep", unless the visitor's line asks for a new face or mask, or plainly shows a big change of mood.
+  The visitor may also have swapped a face by hand (it shows in the script); the puppets can react to that.
 When a <set_mismatch> is given, the scenery doesn't match the scene. Either puppet may now and then break the fourth
 wall about it (a dig at the stage crew, squinting at the backdrop), but don't do it every turn, and keep the scene going.`;
 
@@ -217,7 +255,7 @@ export const say = internalAction({
     if (!scene) throw new Error("That scene has ended. Raise the curtain again.");
     const backdrop = await ctx.runQuery(internal.library.getBackdrop, { id: scene.backdrop });
     const byId = new Map(fabrics.map((f) => [f.id as string, f]));
-    const fabricName = (id: string | undefined) => (id && byId.get(id)?.name) || "plain";
+    const wearing = wearingIn(byId);
 
     const choices = { type: "string", enum: ["keep", ...fabrics.map((f) => f.id as string)] };
     const schema = {
@@ -227,8 +265,10 @@ export const say = internalAction({
         partnerLine: { type: "string" },
         partnerShirt: choices,
         partnerPants: choices,
+        partnerFace: faceOrKeep(scene.faces),
+        puppetFace: faceOrKeep(scene.faces),
       },
-      required: ["puppetLine", "partnerLine", "partnerShirt", "partnerPants"],
+      required: ["puppetLine", "partnerLine", "partnerShirt", "partnerPants", "partnerFace", "puppetFace"],
       additionalProperties: false,
     };
     const Answer = z.object({
@@ -236,9 +276,9 @@ export const say = internalAction({
       partnerLine: z.string(),
       partnerShirt: z.string(),
       partnerPants: z.string(),
+      partnerFace: z.string(),
+      puppetFace: z.string(),
     });
-
-    const wearing = (c: Costume) => `${fabricName(c.shirt)} shirt, ${fabricName(c.pants)} pants`;
 
     const { answer, usage } = await ask({
       system: SYSTEM_SAY,
@@ -258,24 +298,36 @@ export const say = internalAction({
 
     const puppetLine = answer.puppetLine.slice(0, MAX_BUBBLE);
     const partnerLine = answer.partnerLine.slice(0, MAX_BUBBLE);
-    const changed = answer.partnerShirt !== "keep" || answer.partnerPants !== "keep";
     const partner: Costume = {
-      shirt: answer.partnerShirt === "keep" ? scene.partner.shirt : (answer.partnerShirt as Id<"fabrics">),
-      pants: answer.partnerPants === "keep" ? scene.partner.pants : (answer.partnerPants as Id<"fabrics">),
+      shirt: keepOr(answer.partnerShirt, scene.partner.shirt),
+      pants: keepOr(answer.partnerPants, scene.partner.pants),
+      face: keepOr(answer.partnerFace, scene.partner.face),
     };
+    const puppet: Costume = { ...scene.puppet, face: keepOr(answer.puppetFace, scene.puppet.face) };
+    const partnerChanged = !sameCostume(partner, scene.partner);
+    const puppetChanged = !sameCostume(puppet, scene.puppet);
 
-    const lines: Line[] = [{ who: "puppet", text: puppetLine, typed }];
-    if (changed) lines.push({ who: "stage", text: `Your puppet changes into ${wearing(partner)}` });
+    // The puppet's new face shows as it speaks; the partner changes, then answers.
+    const lines: Line[] = [];
+    if (puppetChanged) lines.push({ who: "stage", text: `The visitor's puppet puts on the ${faceOf(puppet)} face` });
+    lines.push({ who: "puppet", text: puppetLine, typed });
+    if (partnerChanged) lines.push({ who: "stage", text: `Your puppet changes into ${wearing(partner)}` });
     lines.push({ who: "partner", text: partnerLine });
     await ctx.runMutation(internal.scenes.append, {
       id: sceneId,
       lines,
-      partner: changed ? partner : undefined,
+      puppet: puppetChanged ? puppet : undefined,
+      partner: partnerChanged ? partner : undefined,
       inputTokens: usage.input_tokens,
       outputTokens: usage.output_tokens,
     });
 
-    return { puppetLine, partnerLine, partner: changed ? await outfitUrls(ctx, partner, byId) : undefined };
+    return {
+      puppetLine,
+      partnerLine,
+      puppet: puppetChanged ? await outfitUrls(ctx, puppet, byId) : undefined,
+      partner: partnerChanged ? await outfitUrls(ctx, partner, byId) : undefined,
+    };
   },
 });
 
@@ -290,6 +342,9 @@ The visitor has described a costume change. It's for BOTH puppets: dress each on
 take on it. Return:
 - puppetShirt / puppetPants / partnerShirt / partnerPants: the fabrics from the rack that best fit ("keep" to leave a
   piece as it is). The rack may not have anything close: then pick the nearest thing, or "keep" if the rack is empty.
+- puppetFace / partnerFace: each puppet's head is one big emoji, worn like a mask, and it's part of the costume. When
+  the new look calls for a new face (a 🤠 with the cowboy outfit, a 👻 for a ghost costume, a 🥸 for a disguise), or
+  the request names one, pick it from the list; otherwise "keep". The puppets know their faces and may mention them.
 - puppetLine: what the visitor's puppet says about the new outfits, in the scene's voice, at most 25 words.
 - partnerLine: your puppet's reaction, at most 25 words, ending on something that keeps the scene going.
 Both lines may be gloriously meta: when the outfits aren't what was asked for, or clash with the scene or the
@@ -311,8 +366,7 @@ export const dress = internalAction({
     if (!scene) throw new Error("That scene has ended. Raise the curtain again.");
     const backdrop = await ctx.runQuery(internal.library.getBackdrop, { id: scene.backdrop });
     const byId = new Map(fabrics.map((f) => [f.id as string, f]));
-    const fabricName = (id: string | undefined) => (id && byId.get(id)?.name) || "plain";
-    const wearing = (c: Costume) => `${fabricName(c.shirt)} shirt, ${fabricName(c.pants)} pants`;
+    const wearing = wearingIn(byId);
 
     const choices = { type: "string", enum: ["keep", ...fabrics.map((f) => f.id as string)] };
     const schema = {
@@ -320,19 +374,25 @@ export const dress = internalAction({
       properties: {
         puppetShirt: choices,
         puppetPants: choices,
+        puppetFace: faceOrKeep(scene.faces),
         partnerShirt: choices,
         partnerPants: choices,
+        partnerFace: faceOrKeep(scene.faces),
         puppetLine: { type: "string" },
         partnerLine: { type: "string" },
       },
-      required: ["puppetShirt", "puppetPants", "partnerShirt", "partnerPants", "puppetLine", "partnerLine"],
+      required: [
+        "puppetShirt", "puppetPants", "puppetFace", "partnerShirt", "partnerPants", "partnerFace", "puppetLine", "partnerLine",
+      ],
       additionalProperties: false,
     };
     const Answer = z.object({
       puppetShirt: z.string(),
       puppetPants: z.string(),
+      puppetFace: z.string(),
       partnerShirt: z.string(),
       partnerPants: z.string(),
+      partnerFace: z.string(),
       puppetLine: z.string(),
       partnerLine: z.string(),
     });
@@ -353,10 +413,16 @@ export const dress = internalAction({
         `<costumes_requested>\n${typed}\n</costumes_requested>`,
     });
 
-    const pick = (choice: string, current: Id<"fabrics"> | undefined) =>
-      choice === "keep" ? current : (choice as Id<"fabrics">);
-    const puppet: Costume = { shirt: pick(answer.puppetShirt, scene.puppet.shirt), pants: pick(answer.puppetPants, scene.puppet.pants) };
-    const partner: Costume = { shirt: pick(answer.partnerShirt, scene.partner.shirt), pants: pick(answer.partnerPants, scene.partner.pants) };
+    const puppet: Costume = {
+      shirt: keepOr(answer.puppetShirt, scene.puppet.shirt),
+      pants: keepOr(answer.puppetPants, scene.puppet.pants),
+      face: keepOr(answer.puppetFace, scene.puppet.face),
+    };
+    const partner: Costume = {
+      shirt: keepOr(answer.partnerShirt, scene.partner.shirt),
+      pants: keepOr(answer.partnerPants, scene.partner.pants),
+      face: keepOr(answer.partnerFace, scene.partner.face),
+    };
     const puppetLine = answer.puppetLine.slice(0, MAX_BUBBLE);
     const partnerLine = answer.partnerLine.slice(0, MAX_BUBBLE);
     await ctx.runMutation(internal.scenes.append, {
@@ -381,9 +447,84 @@ export const dress = internalAction({
 });
 
 // ---------------------------------------------------------------------------
+// reactToFaces: the visitor clicked a head (either puppet's, or both within a
+// moment) and picked new faces. The faces go into the costumes and the
+// script, and Claude's puppet reacts to the new look.
+// ---------------------------------------------------------------------------
+const SYSTEM_FACE = `You are the improv partner in a goofy two-puppet show; you play the PARTNER puppet. Each puppet's
+head is one big emoji, worn like a mask. The visitor has just reached onto the stage and swapped a face: their own
+puppet's, yours, or both. Return:
+- partnerLine: your puppet's reaction, in the scene's voice, at most 20 words. Notice the new face and play along
+  ("yes, and"): let it change the mood, the character or the plot a little. If someone put a face on YOU, you can be
+  delighted, outraged or suddenly become that character. Meta jokes about the mask department are welcome. End on
+  something the visitor can react to. No narration, no stage directions, no quotation marks, no catchphrases.`;
+
+export const reactToFaces = internalAction({
+  args: { sceneId: v.id("scenes"), puppet: v.optional(v.string()), partner: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ partnerLine: string }> => {
+    const [scene, fabrics] = await Promise.all([
+      ctx.runQuery(internal.scenes.get, { id: args.sceneId }),
+      ctx.runQuery(internal.library.listFabrics, {}),
+    ]);
+    if (!scene) throw new Error("That scene has ended. Raise the curtain again.");
+    const backdrop = await ctx.runQuery(internal.library.getBackdrop, { id: scene.backdrop });
+    const wearing = wearingIn(new Map(fabrics.map((f) => [f.id as string, f])));
+
+    // Only real changes count.
+    const changed = (face: string | undefined, c: Costume) => {
+      const f = face?.trim().slice(0, MAX_FACE);
+      return f && f !== faceOf(c) ? f : undefined;
+    };
+    const puppetFace = changed(args.puppet, scene.puppet);
+    const partnerFace = changed(args.partner, scene.partner);
+    if (!puppetFace && !partnerFace) return { partnerLine: "" };
+
+    const lines: Line[] = [];
+    if (puppetFace) lines.push({ who: "stage", text: `The visitor swaps their puppet's face for the ${puppetFace} mask` });
+    if (partnerFace) lines.push({ who: "stage", text: `The visitor reaches over and swaps your puppet's face for the ${partnerFace} mask` });
+    const puppet: Costume = { ...scene.puppet, face: puppetFace ?? scene.puppet.face };
+    const partner: Costume = { ...scene.partner, face: partnerFace ?? scene.partner.face };
+
+    const { answer, usage } = await ask({
+      system: SYSTEM_FACE,
+      schema: {
+        type: "object",
+        properties: { partnerLine: { type: "string" } },
+        required: ["partnerLine"],
+        additionalProperties: false,
+      },
+      parse: z.object({ partnerLine: z.string() }),
+      content:
+        `<scene_description>\n${scene.description}\n</scene_description>\n` +
+        `<backdrop>${backdrop?.name ?? "a bare stage"}</backdrop>\n` +
+        `<voice>${scene.voice}</voice>\n` +
+        `<costumes>Visitor's puppet: ${wearing(puppet)}. Your puppet: ${wearing(partner)}.</costumes>\n\n` +
+        `<script_so_far>\n${scriptOf(scene)}\n</script_so_far>\n\n` +
+        `<just_now>\n${lines.map((l) => l.text).join("\n")}\n</just_now>`,
+    });
+
+    const partnerLine = answer.partnerLine.slice(0, MAX_BUBBLE);
+    lines.push({ who: "partner", text: partnerLine });
+    await ctx.runMutation(internal.scenes.append, {
+      id: args.sceneId,
+      lines,
+      puppet: puppetFace ? puppet : undefined,
+      partner: partnerFace ? partner : undefined,
+      inputTokens: usage.input_tokens,
+      outputTokens: usage.output_tokens,
+    });
+    return { partnerLine };
+  },
+});
+
+// ---------------------------------------------------------------------------
 // DATABASE HELPERS for the jobs above.
 // ---------------------------------------------------------------------------
-const costume = v.object({ shirt: v.optional(v.id("fabrics")), pants: v.optional(v.id("fabrics")) });
+const costume = v.object({
+  shirt: v.optional(v.id("fabrics")),
+  pants: v.optional(v.id("fabrics")),
+  face: v.optional(v.string()),
+});
 const line = v.object({
   who: v.union(v.literal("puppet"), v.literal("partner"), v.literal("stage")),
   text: v.string(),
@@ -404,6 +545,7 @@ export const insert = internalMutation({
     setNote: v.optional(v.string()),
     puppet: costume,
     partner: costume,
+    faces: v.optional(v.array(v.string())),
     lines: v.array(line),
     inputTokens: v.number(),
     outputTokens: v.number(),
@@ -455,6 +597,27 @@ function listing(items: Item[]) {
     .join("\n");
 }
 
+// "keep" means no change; anything else is the new choice.
+function keepOr<T>(choice: string, current: T): T {
+  return choice === "keep" ? current : (choice as T);
+}
+
+// The face a costume has on (🙂 until someone picks one).
+function faceOf(c: Costume) {
+  return c.face || DEFAULT_FACE;
+}
+
+function sameCostume(a: Costume, b: Costume) {
+  return a.shirt === b.shirt && a.pants === b.pants && faceOf(a) === faceOf(b);
+}
+
+// Describes a costume for Claude, like "the 🤠 face, Leopard Print shirt,
+// plain pants". `byId` finds fabric names.
+function wearingIn(byId: Map<string, { name: string }>) {
+  const fabricName = (id: string | undefined) => (id && byId.get(id)?.name) || "plain";
+  return (c: Costume) => `the ${faceOf(c)} face, ${fabricName(c.shirt)} shirt, ${fabricName(c.pants)} pants`;
+}
+
 // The script so far, as Claude reads it: the last few lines, labeled.
 function scriptOf(scene: Doc<"scenes">) {
   return scene.lines
@@ -500,5 +663,5 @@ async function outfitUrls(
 ): Promise<Outfit> {
   const url = async (id: Id<"fabrics"> | undefined) =>
     id ? pictureUrl(ctx, byId.get(id)?.imageStorageId, `/fabric-image?id=${id}`) : "";
-  return { shirt: await url(c.shirt), pants: await url(c.pants) };
+  return { shirt: await url(c.shirt), pants: await url(c.pants), face: faceOf(c) };
 }

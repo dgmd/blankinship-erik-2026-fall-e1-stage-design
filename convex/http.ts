@@ -8,7 +8,8 @@
 //   POST /pick            the visitor describes a scene (Curtain Up or
 //                         Change Scene); we answer with the staging
 //   POST /say             the visitor's puppet speaks; the partner replies
-//   POST /costume         the visitor's puppet changes clothes
+//   POST /costume         both puppets change clothes (and maybe faces)
+//   POST /face            the visitor picked new faces; the partner reacts
 //   GET /status           is there a backdrop yet? (the curtain waits)
 //   (each also answers OPTIONS, a permission check browsers do first)
 //   GET /backdrop-image   draws a placeholder picture for a backdrop
@@ -37,6 +38,7 @@ import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import type { ActionCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { cleanFaces } from "./faces";
 
 // CORS ("Cross-Origin Resource Sharing") headers.
 // Browsers protect people by blocking a web page on one site (the Framer
@@ -55,7 +57,7 @@ const CORS = {
 const http = httpRouter();
 
 // ---------------------------------------------------------------------------
-// THE SHOW: three doors the Framer stage uses. Each takes JSON and answers
+// THE SHOW: the doors the Framer stage uses. Each takes JSON and answers
 // with JSON. Errors come back with status 400 and { "error": "..." }.
 // ---------------------------------------------------------------------------
 
@@ -99,30 +101,46 @@ function text(body: Record<string, unknown>, field: string): string {
   return value;
 }
 
-// DOOR: POST /pick   { text, sceneId? }
+// DOOR: POST /pick   { text, sceneId?, faces? }
 // Curtain Up (no sceneId) or Change Scene (the current sceneId, so the
 // puppets keep their costumes). Answers with the new scene: its sceneId,
 // backdrop, both costumes and the partner's opening line (see scenes.ts).
+// `faces` is the Emoji Head picker's list, the faces Claude may choose from.
 jsonDoor("/pick", (ctx, body, request) =>
   ctx.runAction(internal.scenes.start, {
     text: text(body, "text"),
     ip: visitorIp(request),
     previousSceneId: typeof body.sceneId === "string" && body.sceneId ? (body.sceneId as Id<"scenes">) : undefined,
+    faces: cleanFaces(body.faces),
   }),
 );
 
 // DOOR: POST /say   { sceneId, text }
-// The visitor's puppet speaks. Answers { puppetLine, partnerLine, partner? }.
+// The visitor's puppet speaks. Answers { puppetLine, partnerLine, puppet?, partner? }
+// (a puppet comes back only when its costume or face changed).
 jsonDoor("/say", (ctx, body) =>
   ctx.runAction(internal.scenes.say, { sceneId: text(body, "sceneId") as Id<"scenes">, text: text(body, "text") }),
 );
 
 // DOOR: POST /costume   { sceneId, text }
 // Costume change: Claude dresses both puppets as described. Answers
-// { puppet: { shirt, pants }, partner: { shirt, pants }, puppetLine, partnerLine }.
+// { puppet: { shirt, pants, face }, partner: { shirt, pants, face }, puppetLine, partnerLine }.
 jsonDoor("/costume", (ctx, body) =>
   ctx.runAction(internal.scenes.dress, { sceneId: text(body, "sceneId") as Id<"scenes">, text: text(body, "text") }),
 );
+// DOOR: POST /face   { sceneId, puppet?, partner? }
+// The visitor clicked a head and picked a face: `puppet` and/or `partner` is
+// the new emoji. Noted in the scene, and the partner reacts. Answers
+// { partnerLine } (empty if nothing actually changed).
+jsonDoor("/face", (ctx, body) => {
+  const face = (field: string) => (typeof body[field] === "string" ? (body[field] as string) : undefined);
+  return ctx.runAction(internal.scenes.reactToFaces, {
+    sceneId: text(body, "sceneId") as Id<"scenes">,
+    puppet: face("puppet"),
+    partner: face("partner"),
+  });
+});
+
 // DOOR: GET /status
 // Answers { ready, backdrops, fabrics }. The Framer stage asks this before
 // letting the curtain open: `ready` is false until Backstage has at least
