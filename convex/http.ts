@@ -20,7 +20,8 @@
 //                         uploaded picture to the library"; Claude decides
 //                         whether it's a backdrop or a fabric
 //
-// The full addresses start with https://YOUR-DEPLOYMENT.convex.site
+// The full addresses start with your deployment's address, CONVEX_SITE_URL
+// in .env.local.
 //
 // "GET" and "POST" are kinds of web requests: GET means "please give me
 // something" (like loading an image); POST means "here is some data for
